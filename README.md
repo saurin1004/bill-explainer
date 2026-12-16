@@ -23,6 +23,29 @@ cp .env.example .env
 .venv/bin/ruff check .
 ```
 
+## Run
+
+```bash
+.venv/bin/uvicorn bill_explainer.api:app --reload
+# or
+docker build -t bill-explainer . && docker run -p 8000:8000 bill-explainer
+```
+
+Open http://localhost:8000. Endpoints:
+
+- `POST /api/analyze`: multipart form with `bill` and/or `eob` (PDF, PNG, JPEG or
+  text file) or `bill_text` / `eob_text`. Returns line items, flags with
+  citations, low-confidence fields, and token cost. Returns 503 until an
+  extraction model is configured.
+- `GET /api/demo/{seed}?errors=duplicate_charge,unbundling`: runs the checks on
+  a synthetic bill/EOB pair.
+- `GET /healthz`
+
+Uploads are read into memory and never written to disk. Responses are sent
+with `Cache-Control: no-store`. The response does not echo the patient name,
+member ID, account or claim number. A logging filter redacts names and ID
+numbers.
+
 ## Checks
 
 Deterministic checks run on the extracted line items before any LLM call. Each
