@@ -22,3 +22,47 @@ cp .env.example .env
 .venv/bin/pytest
 .venv/bin/ruff check .
 ```
+
+## Checks
+
+Deterministic checks run on the extracted line items before any LLM call. Each
+flag cites the lines or totals it is based on.
+
+| Check | What it looks for |
+|---|---|
+| `duplicate_charge` | Same code, date, modifiers, units and charge more than once, with no repeat modifier (76, 77, 91) |
+| `line_arithmetic` | EOB line where billed - adjustment != allowed, allowed != plan paid + patient share, or patient share != deductible + copay + coinsurance |
+| `allowed_exceeds_billed` | EOB allowed amount above the charge |
+| `totals_mismatch` | Stated total differs from the sum of lines, or the bill's amount due != charges - adjustments - insurance payments |
+| `balance_billing` | Bill asks for more than the EOB's patient responsibility. If the gap equals one line's contractual adjustment, that line is cited |
+| `unbundling` | A panel code and one of its component codes on the same date (small built-in list for now, CMS NCCI edits later) |
+
+Amounts are compared with a one-cent tolerance.
+
+### Results on synthetic data
+
+```bash
+.venv/bin/bill-explainer eval-checks
+```
+
+200 clean bill/EOB pairs plus 200 pairs per error kind, each with one planted error:
+
+| Error kind | Planted | Caught |
+|---|---|---|
+| duplicate_charge | 200 | 200 |
+| line_arithmetic | 200 | 200 |
+| allowed_exceeds_billed | 200 | 200 |
+| totals_mismatch | 200 | 200 |
+| balance_billing | 200 | 200 |
+| unbundling | 200 | 200 |
+
+Clean pairs with any flag: 0 of 200. The tests also plant every pair of error
+kinds together (15 combinations x 15 seeds) and all are caught.
+
+These numbers only show that the checks match the generator's definitions. The
+generator and checks were written together, so 100% here is expected. The real
+test is extraction from rendered documents, where wrong or missing fields will
+cause misses and false flags. That evaluation comes with the extraction step.
+
+All bills and EOBs in this repo are synthetic: made-up patients, member IDs,
+providers and prices.

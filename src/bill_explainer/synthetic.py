@@ -44,8 +44,8 @@ SERVICES: list[Service] = [
 ]
 SERVICE_BY_CODE = {s.code: s for s in SERVICES}
 
-# Comprehensive code -> component codes that should not be billed separately on
-# the same date. Code numbers only. Mirrors refdata.BUNDLES used by the checks.
+# Comprehensive code -> component codes used to plant unbundling errors. Every pair
+# here must also be in refdata.BUNDLES, which the checks use.
 COMPONENTS: dict[str, list[Service]] = {
     "80053": [
         Service("82947", CodeType.CPT, "Glucose test", 25, 70),
@@ -222,9 +222,9 @@ def generate(seed: int, errors: list[FlagKind] | None = None) -> Scenario:
     bill_lines = [_bill_line(li) for li in eob_lines]
 
     if FlagKind.UNBUNDLING in errors:
-        panel_codes = {li.code for li in raw if li.code in COMPONENTS}
-        comp_codes = {c.code for p in panel_codes for c in COMPONENTS[p]}
-        ids = [li.line_id for li in raw if li.code in panel_codes | comp_codes]
+        # Cite only the panel that got a component added and that component.
+        keys = [(panel.service_date, panel.code), (panel.service_date, comp.code)]
+        ids = [next(li.line_id for li in raw if (li.service_date, li.code) == k) for k in keys]
         planted.append(PlantedError(FlagKind.UNBUNDLING, DocumentKind.BILL, ids))
     if FlagKind.DUPLICATE_CHARGE in errors:
         seen: dict[tuple, str] = {}
@@ -239,22 +239,18 @@ def generate(seed: int, errors: list[FlagKind] | None = None) -> Scenario:
                 break
             seen[key] = li.line_id
 
-    # Errors inside a single EOB line. Totals are recomputed from lines afterwards,
-    # so only the planted relation is broken.
-    if FlagKind.LINE_ARITHMETIC in errors:
-        i = rng.randrange(len(eob_lines))
-        li = eob_lines[i]
-        delta = _cents(rng.randint(500, 5000))
-        which = rng.choice(["plan_paid", "coinsurance", "adjustment"])
-        eob_lines[i] = li.model_copy(update={which: getattr(li, which) + delta})
-        planted.append(
-            PlantedError(FlagKind.LINE_ARITHMETIC, DocumentKind.EOB, [li.line_id], which)
-        )
+    # Errors inside a single EOB line, each on a different line so they do not overwrite
+    # each other. Totals are recomputed from lines afterwards, so only the planted
+    # relation is broken. The bill is built from the correct figures (correct_lines):
+    # it reflects what was actually adjudicated, the EOB has the printing error.
+    correct_lines = list(eob_lines)
+    free = list(range(len(eob_lines)))
+    rng.shuffle(free)
     if FlagKind.ALLOWED_EXCEEDS_BILLED in errors:
-        i = rng.randrange(len(eob_lines))
+        i = free.pop()
         li = eob_lines[i]
         allowed = li.billed + _cents(rng.randint(1000, 10000))
-        eob_lines[i] = li.model_copy(
+        eob_lines[i] = correct_lines[i] = li.model_copy(
             update={
                 "allowed": allowed,
                 "adjustment": li.billed - allowed,
@@ -263,6 +259,15 @@ def generate(seed: int, errors: list[FlagKind] | None = None) -> Scenario:
         )
         planted.append(
             PlantedError(FlagKind.ALLOWED_EXCEEDS_BILLED, DocumentKind.EOB, [li.line_id])
+        )
+    if FlagKind.LINE_ARITHMETIC in errors:
+        i = free.pop()
+        li = eob_lines[i]
+        delta = _cents(rng.randint(500, 5000))
+        which = rng.choice(["plan_paid", "coinsurance", "adjustment"])
+        eob_lines[i] = li.model_copy(update={which: getattr(li, which) + delta})
+        planted.append(
+            PlantedError(FlagKind.LINE_ARITHMETIC, DocumentKind.EOB, [li.line_id], which)
         )
 
     eob_tot = eob_totals(eob_lines)
@@ -290,18 +295,18 @@ def generate(seed: int, errors: list[FlagKind] | None = None) -> Scenario:
         line_items=eob_lines,
         totals=eob_tot,
     )
-    # The bill is built from correct EOB figures, even when the EOB totals were tampered with.
-    bill_tot = bill_totals(bill_lines, eob.model_copy(update={"totals": eob_totals(eob_lines)}))
+    correct_eob = eob.model_copy(update={"totals": eob_totals(correct_lines)})
+    bill_tot = bill_totals(bill_lines, correct_eob)
     if FlagKind.BALANCE_BILLING in errors:
         # Provider ignores the contractual write-off on one line and bills the patient for it.
-        li = rng.choice(eob_lines)
+        li = eob_lines[free.pop()]
         bill_tot = bill_tot.model_copy(
             update={
                 "total_adjustment": bill_tot.total_adjustment - li.adjustment,
                 "amount_due": bill_tot.amount_due + li.adjustment,
             }
         )
-        planted.append(PlantedError(FlagKind.BALANCE_BILLING, DocumentKind.BILL, [li.line_id]))
+        planted.append(PlantedError(FlagKind.BALANCE_BILLING, DocumentKind.EOB, [li.line_id]))
 
     bill = Document(
         kind=DocumentKind.BILL,
